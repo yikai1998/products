@@ -1123,7 +1123,7 @@ def _build_index_section(folder: str, fund_code: str) -> str:
 <div class="holdings">
   <h2>跟踪指数成分股 <span class="hd-sub">{html_escape(idx_name)} · 前 {min(30, len(ic))} / {len(ic)} 只 · {note}</span></h2>
   <div class="hd-card"><div class="hd-scroll">
-    <table class="hd-tb"><thead><tr><th>股票</th><th>代码</th><th>权重</th></tr></thead>
+    <table class="hd-tb"><thead><tr><th>股票</th><th class="num">代码</th><th class="num">权重</th></tr></thead>
     <tbody>{''.join(rows)}</tbody></table>
   </div></div>
   <div class="hd-note">联接基金本身几乎不直接持有股票，它主要持有底层 ETF，真实的股票敞口在上面这张表
@@ -1235,11 +1235,11 @@ def _build_holdings_section(folder: str) -> tuple:
   <div class="hd-card"><h3>主要重仓股走势</h3><div id="holdStockChart" class="hd-chart"></div></div>
   <div class="hd-grid">
     <div class="hd-card"><h3>最新持仓 · {last_q}</h3>
-      <table class="hd-tb"><thead><tr><th>股票</th><th>占比</th><th>行业</th><th>连续</th><th>环比</th></tr></thead>
+      <table class="hd-tb"><thead><tr><th>股票</th><th class="num">占比</th><th>行业</th><th class="num">连续</th><th class="num">环比</th></tr></thead>
       <tbody>{''.join(detail_rows)}</tbody></table>
     </div>
     <div class="hd-card"><h3>季度换手</h3>
-      <div class="hd-scroll"><table class="hd-tb"><thead><tr><th>季度</th><th>新进</th><th>退出</th><th>留存</th></tr></thead>
+      <div class="hd-scroll"><table class="hd-tb"><thead><tr><th>季度</th><th>新进</th><th>退出</th><th class="num">留存</th></tr></thead>
       <tbody>{''.join(turn_rows)}</tbody></table></div>
     </div>
   </div>
@@ -1642,13 +1642,13 @@ def _save_interactive_html(df, fund_code, name, fund_type, signal, valuation, dr
  .hd-card h3 {{ margin:0 0 8px; font-size:15px; color:#34495e; }}
  .hd-chart {{ width:100%; height:360px; }}
  .hd-tb {{ border-collapse:collapse; width:100%; font-size:12px; }}
- .hd-tb th, .hd-tb td {{ border-bottom:1px solid #e8eaed; padding:5px 7px; text-align:left; vertical-align:top; }}
+ .hd-tb th, .hd-tb td {{ border-bottom:1px solid #e8eaed; padding:5px 7px; text-align:left; vertical-align:middle; }}
  .hd-tb th {{ background:#eff1f4; color:#7a828c; font-weight:500; position:sticky; top:0; white-space:nowrap; }}
- .hd-tb td.num {{ text-align:right; white-space:nowrap; }}
+ .hd-tb th.num, .hd-tb td.num {{ text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
  .hd-tb td.nm {{ font-weight:600; white-space:nowrap; }}
- .hd-tb td.ind {{ color:#8a9099; }}
- .hd-tb td.up {{ color:#c0392b; text-align:right; }}
- .hd-tb td.down {{ color:#1e8449; text-align:right; }}
+ .hd-tb td.ind {{ color:#8a9099; white-space:nowrap; }}
+ .hd-tb td.up {{ color:#c0392b; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
+ .hd-tb td.down {{ color:#1e8449; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
  .hd-tb td.q {{ font-weight:600; white-space:nowrap; }}
  .hd-tb td.inn {{ color:#c0392b; }}
  .hd-tb td.out {{ color:#1e8449; }}
