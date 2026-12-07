@@ -284,7 +284,11 @@ class FundApp:
                   "valuation": 80, "signal": 150, "predict": 60, "updated": 100}
         for c in cols:
             self.tree.heading(c, text=headers[c], command=lambda c=c: self._on_heading_click(c))
-            self.tree.column(c, width=widths[c], anchor=tk.CENTER if c not in ("name", "signal") else tk.W)
+            # 只让“名称”列可拉伸：窗口放大时它吃掉多余宽度，右侧不再留一大片空白；
+            # 窗口缩窄时其它列保持固定，列总宽超出可视区 → 底部水平滚动条出现（可横滑），
+            # 配合 Shift+滚轮横滑。这样“宽窗填满”和“窄窗可横滚”两者兼得。
+            self.tree.column(c, width=widths[c], stretch=(c == "name"),
+                             anchor=tk.CENTER if c not in ("name", "signal") else tk.W)
         # 滚动条：垂直（右侧，看全列表）+ 水平（底部，看全列）
         vsb = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
         hsb = ttk.Scrollbar(tree_frame, orient=tk.HORIZONTAL, command=self.tree.xview)
@@ -301,6 +305,10 @@ class FundApp:
         self.tree.bind("<ButtonPress-1>", self._on_press)
         self.tree.bind("<B1-Motion>", self._on_drag)
         self.tree.bind("<ButtonRelease-1>", self._on_release)
+        # 横向滚动：Shift + 鼠标滚轮左右滑动（列多、窗口窄时不用拖底部滚动条）
+        self.tree.bind("<Shift-MouseWheel>", self._on_shift_wheel)
+        self.tree.bind("<Shift-Button-4>", lambda e: self.tree.xview_scroll(-3, "units"))  # Linux 左
+        self.tree.bind("<Shift-Button-5>", lambda e: self.tree.xview_scroll(3, "units"))   # Linux 右
 
         # 日志
         bottom = ttk.Frame(self.root, padding=(8, 0, 8, 8))
@@ -356,6 +364,10 @@ class FundApp:
         for it in displayed:
             pred = it.get("predict_today")
             pred_txt = "" if pred is None else f"{pred:+.2f}"
+            # 已分析的预测：净值/盈亏已按预测价算，加＊提示，避免误以为是真实净值
+            nav_txt = it.get("latest_nav", "-")
+            if pred is not None and it.get("nav_with_predict"):
+                nav_txt = f"{nav_txt}＊"
             checked = "☑" if it["code"] in self.checked else "☐"
             tag = cat_tag.get(it.get("category", "其它"), "cat0")
             sig = it.get("signal", "-")
@@ -364,7 +376,7 @@ class FundApp:
             self.tree.insert(
                 "", tk.END, iid=it["code"], tags=tags,
                 values=(checked, it["code"], it.get("name", ""), it.get("category", "其它"), it.get("type", "-"),
-                        it.get("latest_nav", "-"), cost_txt, pnl_txt, it.get("valuation", "-"),
+                        nav_txt, cost_txt, pnl_txt, it.get("valuation", "-"),
                         it.get("signal", "-"), pred_txt, it.get("updated", "-")),
             )
 
@@ -433,6 +445,12 @@ class FundApp:
         v = it.get(col, "")
         return (0, str(v))
 
+    def _on_shift_wheel(self, event):
+        """Shift + 滚轮：横向滚动列表（Windows event.delta 为 ±120）。返回 break 阻止纵向滚动。"""
+        step = -1 if event.delta > 0 else 1
+        self.tree.xview_scroll(step * 3, "units")
+        return "break"
+
     # ---- 拖拽自定义排序 ----
     def _on_press(self, event):
         self.drag_item = None
@@ -450,20 +468,39 @@ class FundApp:
             return
         # 真正发生了移动才算“拖拽”，否则视为普通单击（不触发重排/不弹提示）
         self.did_drag = True
-        # 拖动时高亮目标行，给出视觉反馈（ttk 行背景 tag）
+        # 拖动时的视觉反馈：只给目标行【追加】一个浅蓝 tag，不动其它行原有的
+        # 分类底色 tag。旧做法是把所有行 tags 清成 () 再只给目标行 __drag__，
+        # 一旦拖动中途被窗口缩放/列边界调整打断、release 没走到恢复分支，
+        # 全表底色就永久变白（只剩一行浅蓝）。
         row = self.tree.identify_row(event.y)
         if row and row != self.drag_item:
             try:
                 self.tree.tag_configure("__drag__", background="#e3f2fd")
+                # 清掉上一帧的浅蓝高亮，但保留每行自己的分类/信号 tag
                 for r in self.tree.get_children():
-                    self.tree.item(r, tags=())
-                self.tree.item(row, tags=("__drag__",))
+                    old = list(self.tree.item(r, "tags"))
+                    if "__drag__" in old:
+                        old.remove("__drag__")
+                        self.tree.item(r, tags=tuple(old))
+                old = list(self.tree.item(row, "tags"))
+                if "__drag__" not in old:
+                    old.append("__drag__")
+                    self.tree.item(row, tags=tuple(old))
             except Exception:
                 pass
 
     def _on_release(self, event):
         di = self.drag_item
         self.drag_item = None
+        # 无论后面走哪个分支，先清掉可能残留的浅蓝拖拽高亮（不动分类底色 tag）
+        try:
+            for r in self.tree.get_children():
+                old = list(self.tree.item(r, "tags"))
+                if "__drag__" in old:
+                    old.remove("__drag__")
+                    self.tree.item(r, tags=tuple(old))
+        except Exception:
+            pass
         # 仅当“真正拖动过”才进入拖拽逻辑；普通单击直接放行，避免误报“拖拽禁用”
         if di is None or not self.did_drag:
             return
@@ -557,7 +594,10 @@ class FundApp:
             "· 分类行底色在“🎨 配色”自定义；估值结论按信号着色：红=偏贵、绿=偏便宜（与底色互不冲突）。\n\n"
             "【预测 / 盘中估值】\n"
             "· “设今日预测”：对单只基金手填一个涨跌百分数，例如 -1 表示预计跌 1%。\n"
-            "  它表示“相对最新实锤净值的今日估算”，脚本据此算出 T+1 预测净值画在图上。\n"
+            "  它表示“相对最新实锤净值的今日估算”，脚本据此算出 T+1 预测净值。\n"
+            "  ★ 预测会真正进入指标计算：估值分位、估值结论、浮动盈亏、价格通道当前位置\n"
+            "    都按“含预测的最新净值”重算，就像净值已出来一样；列表净值/盈亏带＊标记。\n"
+            "    历史净值.csv 保持干净(不写预测行)，当日真实净值公布后预测自动清除。\n"
             "· “抓盘中估值”：只抓【当前勾选】的基金；A股指数/ETF 用成分股权重×实时股价自算，\n"
             "  其余类型走新浪财经，失败自动切东方财富；日志会写明实际用上的数据源。\n"
             "  自算是近似值（权重是季报/官网快照、基金有现金仓位和跟踪误差）；\n"
@@ -579,7 +619,10 @@ class FundApp:
             "· 盈亏未计手续费与现金分红；红利再投会增加份额，记得回来更新。\n"
             "· 保存成本后会自动用本地缓存刷新这一只的报告，不联网、不重抓数据。\n\n"
             "【分析 / 报告】\n"
-            "· “开始分析选中”批量后台跑，界面不卡。低频基金(债/货)信号弱属正常。\n"
+            "· “开始分析选中”批量后台并发跑(最多4只)，界面不卡；净值若已更新到最新交易日\n"
+            "  才用缓存，否则每次都会联网抓最新(只在净值真没出时才停在旧日期)。基本信息/持仓\n"
+            "  等低频数据也不重复联网，明显更快。低频基金(债/货)信号弱属正常。\n"
+            "· 列表列多时可按住 Shift + 鼠标滚轮左右横滑，或拖底部水平滚动条。\n"
             "· 报告顶部日期筛选(From/To) + 上下两图滑块联动；指数基金额外显示跟踪指数 PE 分位。\n"
             "· 报告里的「近期价格通道」描述过去 250 个交易日的价格分布，不是未来目标价；\n"
             "  同时给【累计净值】(判断相对高低，不受分红除权跳空影响) 和【单位净值】\n"
@@ -809,12 +852,19 @@ class FundApp:
         # 设成本后的自动刷新强制走本地缓存，避免为了显示盈亏而意外联网重抓
         offline = True if force_offline else self.offline_var.get()
         pred_map = {it["code"]: it.get("predict_today") for it in self.items}
-        for code in codes:
+
+        def one(code):
             try:
                 res = analysis.run_fund(code, offline=offline, predict_today=pred_map.get(code))
                 self.q.put(("ok", res))
             except Exception as e:  # noqa
                 self.q.put(("err", (code, str(e))))
+
+        # 并发跑：净值/持仓抓取大部分时间耗在网络等待，多线程能显著缩短总耗时。
+        # 限制 4 并发，避免把免费数据源打爆或被限流；单只仍然写自己的目录，互不冲突。
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(one, codes))
         self.q.put(("done", None))
 
     def _poll(self):
@@ -857,6 +907,7 @@ class FundApp:
                     "name": res.get("name", it.get("name", "")),
                     "type": res.get("type", it.get("type", "")),
                     "latest_nav": res.get("latest_nav", "-"),
+                    "nav_with_predict": res.get("nav_with_predict", False),
                     "valuation": res.get("valuation") if res.get("valuation") is not None else "-",
                     "signal": res.get("signal", "-"),
                     "detail": res.get("detail", "-"),

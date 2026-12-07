@@ -235,6 +235,18 @@ def _detect_type(intro: dict, name: str) -> str:
 def get_fund_basic(fund_code: str) -> dict:
     """抓取基金基本信息，落盘 简介.txt 与 meta.json，返回信息 dict（含基金类型）。"""
     code = str(fund_code).zfill(6)
+    # 基本信息（名称/类型）几乎不变，优先读本地 meta.json 缓存，避免每次分析都联网抓雪球。
+    # 缓存缺失/损坏才联网。要刷新名称用 GUI 的「刷新名称」按钮（会强制走解析）。
+    try:
+        _d = resolve_fund_dir(code)
+        _meta = os.path.join(_d, "meta.json")
+        if os.path.exists(_meta):
+            with open(_meta, encoding="utf-8") as f:
+                m = json.load(f)
+            if m.get("code") == code and m.get("name") and m.get("type"):
+                return {"基金名称": m["name"], "基金类型": m["type"], "_cached": True}
+    except Exception:
+        pass
     basic = ak.fund_individual_basic_info_xq(symbol=code)
     intro = {str(k): (str(v) if pd.notna(v) else "") for k, v in basic.values}
 
@@ -907,6 +919,25 @@ def fetch_nav(fund_code: str, offline: bool = False, force: bool = False) -> pd.
         if cached is not None and {"净值日期", "单位净值", "累计净值"}.issubset(cached.columns):
             return _build_indicators(cached)
 
+    # 缓存数据本身已是“最新交易日”就用它，避免每次分析都联网重抓。
+    # 关键：必须用【数据里的净值日期】判断，不能用文件 mtime——
+    # analyze_signals 每次重跑报告都会重写 历史净值.csv 并刷新 mtime，
+    # 用 mtime 会把停留在旧日期(如 12-04)的缓存误判成“今天已抓过”，导致再也刷不到新净值。
+    if not force and cached is not None and "净值日期" in cached.columns:
+        try:
+            latest_date = pd.to_datetime(cached["净值日期"]).max().date()
+            today = datetime.date.today()
+            if today.weekday() >= 5:
+                # 周末不出新净值：缓存已是最近交易日(周五)即视为最新，不必联网
+                last_friday = today - datetime.timedelta(days=today.weekday() - 4)
+                if latest_date >= last_friday:
+                    return _build_indicators(cached)
+            elif latest_date >= today:
+                # 工作日：缓存已含今日净值才跳过联网；否则下面强制联网抓最新
+                return _build_indicators(cached)
+        except Exception:
+            pass
+
     # 联网抓取（默认路径；离线但无缓存时也会走到这里）
     try:
         print(f"[{code}] 联网抓取最新历史净值 ……")
@@ -1091,7 +1122,9 @@ def _save_png(df: pd.DataFrame, fund_code: str, name: str, folder: str, predict:
                  predict["date"], predict["估值分位"], "今日预测")
 
     fig.suptitle(f"{name}（{fund_code}）走势仪表盘", fontsize=14)
-    fig.savefig(os.path.join(folder, "历史趋势.png"), dpi=200)
+    # PNG 只是 HTML(ECharts) 断网时的兜底图，dpi=110 已足够清晰且明显更快，
+    # 避免每次"开始分析"都生成 4400px 宽的大图拖慢批量流程。
+    fig.savefig(os.path.join(folder, "历史趋势.png"), dpi=110)
     plt.close(fig)
 
 
@@ -1123,7 +1156,7 @@ def _build_index_section(folder: str, fund_code: str) -> str:
 <div class="holdings">
   <h2>跟踪指数成分股 <span class="hd-sub">{html_escape(idx_name)} · 前 {min(30, len(ic))} / {len(ic)} 只 · {note}</span></h2>
   <div class="hd-card"><div class="hd-scroll">
-    <table class="hd-tb"><thead><tr><th>股票</th><th>代码</th><th>权重</th></tr></thead>
+    <table class="hd-tb"><thead><tr><th>股票</th><th class="num">代码</th><th class="num">权重</th></tr></thead>
     <tbody>{''.join(rows)}</tbody></table>
   </div></div>
   <div class="hd-note">联接基金本身几乎不直接持有股票，它主要持有底层 ETF，真实的股票敞口在上面这张表
@@ -1235,11 +1268,11 @@ def _build_holdings_section(folder: str) -> tuple:
   <div class="hd-card"><h3>主要重仓股走势</h3><div id="holdStockChart" class="hd-chart"></div></div>
   <div class="hd-grid">
     <div class="hd-card"><h3>最新持仓 · {last_q}</h3>
-      <table class="hd-tb"><thead><tr><th>股票</th><th>占比</th><th>行业</th><th>连续</th><th>环比</th></tr></thead>
+      <table class="hd-tb"><thead><tr><th>股票</th><th class="num">占比</th><th>行业</th><th class="num">连续</th><th class="num">环比</th></tr></thead>
       <tbody>{''.join(detail_rows)}</tbody></table>
     </div>
     <div class="hd-card"><h3>季度换手</h3>
-      <div class="hd-scroll"><table class="hd-tb"><thead><tr><th>季度</th><th>新进</th><th>退出</th><th>留存</th></tr></thead>
+      <div class="hd-scroll"><table class="hd-tb"><thead><tr><th>季度</th><th>新进</th><th>退出</th><th class="num">留存</th></tr></thead>
       <tbody>{''.join(turn_rows)}</tbody></table></div>
     </div>
   </div>
@@ -1384,6 +1417,7 @@ def _save_interactive_html(df, fund_code, name, fund_type, signal, valuation, dr
     info = {
         "code": fund_code, "name": name, "type": fund_type or "-",
         "nav": latest_nav, "signal": signal, "valuation": valuation, "drawdown": drawdown,
+        "with_predict": bool(predict),
     }
     # 最后一个真实数据点（用于把“今日预测”连到历史走势上，避免孤立红点）
     try:
@@ -1395,10 +1429,18 @@ def _save_interactive_html(df, fund_code, name, fund_type, signal, valuation, dr
     except Exception:
         last_real, last_real_val = [None, None], [None, None]
     if predict and not pd.isna(predict.get("估值分位")):
+        _pct_now = None
+        try:
+            _real_nav = float(dfp["累计净值"].dropna().iloc[-2])  # 倒数第二行=最后真实净值（第一行是预测）
+            if _real_nav:
+                _pct_now = (float(predict["累计净值"]) / _real_nav - 1) * 100
+        except Exception:
+            pass
         predict_js = json.dumps({
             "date": pd.to_datetime(predict["date"]).strftime("%Y-%m-%d"),
             "cum": round(float(predict["累计净值"]), 5),
             "val": round(float(predict["估值分位"]), 5),
+            "pct": round(_pct_now, 2) if _pct_now is not None else None,
         }, ensure_ascii=False)
     else:
         predict_js = "null"
@@ -1536,15 +1578,18 @@ def _save_interactive_html(df, fund_code, name, fund_type, signal, valuation, dr
         "  ]"
         "};"
         "if (PREDICT) {"
+        "  var pctTxt = (PREDICT.pct!=null ? (PREDICT.pct>=0?'+':'')+PREDICT.pct+'%' : '');"
+        "  var navLbl = '今日预测 '+PREDICT.cum+(pctTxt?' ('+pctTxt+')':'');"
+        "  var valLbl = '预测分位 '+PREDICT.val+(pctTxt?' ('+pctTxt+')':'');"
         "  var baseNav = (LAST_REAL[0] && LAST_REAL[1]!=null) ? [[LAST_REAL[0], LAST_REAL[1]], [PREDICT.date, PREDICT.cum]] : [[PREDICT.date, PREDICT.cum]];"
-        "  navOption.series.push({ name:'今日预测', type:'line', showSymbol:true, symbol:'circle', symbolSize:9,"
-        "     lineStyle:{color:'#e74c3c', type:'dashed', width:2}, itemStyle:{color:'#e74c3c'},"
-        "     data: baseNav, label:{show:true, formatter:'预测 '+PREDICT.cum, position:'top', color:'#e74c3c', fontSize:10} });"
+        "  navOption.series.push({ name:'今日预测', type:'line', showSymbol:true, symbol:'circle', symbolSize:14,"
+        "     lineStyle:{color:'#e74c3c', type:'dashed', width:3}, itemStyle:{color:'#e74c3c', borderColor:'#fff', borderWidth:2},"
+        "     z:10, data: baseNav, label:{show:true, formatter:navLbl, position:'top', color:'#c0392b', fontSize:13, fontWeight:'bold', backgroundColor:'rgba(255,255,255,.85)', padding:[3,5], borderRadius:3} });"
         "  navOption.legend.data.push('今日预测');"
         "  var baseVal = (LAST_REAL_VAL[0] && LAST_REAL_VAL[1]!=null) ? [[LAST_REAL_VAL[0], LAST_REAL_VAL[1]], [PREDICT.date, PREDICT.val]] : [[PREDICT.date, PREDICT.val]];"
-        "  valOption.series.push({ name:'今日预测', type:'line', showSymbol:true, symbol:'circle', symbolSize:9,"
-        "     lineStyle:{color:'#e74c3c', type:'dashed', width:2}, itemStyle:{color:'#e74c3c'},"
-        "     data: baseVal, label:{show:true, formatter:'预测 '+PREDICT.val, position:'bottom', color:'#e74c3c', fontSize:10} });"
+        "  valOption.series.push({ name:'今日预测', type:'line', showSymbol:true, symbol:'circle', symbolSize:14,"
+        "     lineStyle:{color:'#e74c3c', type:'dashed', width:3}, itemStyle:{color:'#e74c3c', borderColor:'#fff', borderWidth:2},"
+        "     z:10, data: baseVal, label:{show:true, formatter:valLbl, position:'bottom', color:'#c0392b', fontSize:13, fontWeight:'bold', backgroundColor:'rgba(255,255,255,.85)', padding:[3,5], borderRadius:3} });"
         "  valOption.legend.data.push('今日预测');"
         "}"
         "if (COST && COST.cost) {"
@@ -1642,13 +1687,13 @@ def _save_interactive_html(df, fund_code, name, fund_type, signal, valuation, dr
  .hd-card h3 {{ margin:0 0 8px; font-size:15px; color:#34495e; }}
  .hd-chart {{ width:100%; height:360px; }}
  .hd-tb {{ border-collapse:collapse; width:100%; font-size:12px; }}
- .hd-tb th, .hd-tb td {{ border-bottom:1px solid #e8eaed; padding:5px 7px; text-align:left; vertical-align:top; }}
+ .hd-tb th, .hd-tb td {{ border-bottom:1px solid #e8eaed; padding:5px 7px; text-align:left; vertical-align:middle; }}
  .hd-tb th {{ background:#eff1f4; color:#7a828c; font-weight:500; position:sticky; top:0; white-space:nowrap; }}
- .hd-tb td.num {{ text-align:right; white-space:nowrap; }}
+ .hd-tb th.num, .hd-tb td.num {{ text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
  .hd-tb td.nm {{ font-weight:600; white-space:nowrap; }}
- .hd-tb td.ind {{ color:#8a9099; }}
- .hd-tb td.up {{ color:#c0392b; text-align:right; }}
- .hd-tb td.down {{ color:#1e8449; text-align:right; }}
+ .hd-tb td.ind {{ color:#8a9099; white-space:nowrap; }}
+ .hd-tb td.up {{ color:#c0392b; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
+ .hd-tb td.down {{ color:#1e8449; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }}
  .hd-tb td.q {{ font-weight:600; white-space:nowrap; }}
  .hd-tb td.inn {{ color:#c0392b; }}
  .hd-tb td.out {{ color:#1e8449; }}
@@ -1662,7 +1707,7 @@ def _save_interactive_html(df, fund_code, name, fund_type, signal, valuation, dr
   <h1>{name}（{fund_code}）</h1>
   <div class="cards">
     <div class="card"><div class="k">类型</div><div class="v">{fund_type or '-'}</div></div>
-    <div class="card"><div class="k">最新累计净值</div><div class="v">{latest_nav if latest_nav is not None else '-'}</div></div>
+    <div class="card"><div class="k">最新累计净值{'（含今日预测）' if predict else ''}</div><div class="v">{latest_nav if latest_nav is not None else '-'}</div></div>
     <div class="card"><div class="k">估值结论</div><div class="v"><span class="tag {coarse}">{signal}</span></div></div>
     <div class="card"><div class="k">净值估值分位</div><div class="v">{valuation if valuation is not None else '-'}</div></div>
     <div class="card"><div class="k">近一年最大回撤</div><div class="v">{drawdown if drawdown is not None else '-'}</div></div>
@@ -1716,16 +1761,34 @@ def analyze_signals(df: pd.DataFrame, fund_code: str, name: str, fund_type: str 
     os.makedirs(d, exist_ok=True)
     df.to_csv(os.path.join(d, "历史净值.csv"), encoding="utf-8-sig", index=False, float_format="%.5f")
     _save_html(df, os.path.join(d, "历史净值.html"))
-    predict_point = _predict_row(df, predict_today) if predict_today is not None else None
-    _save_png(df, fund_code, name, d, predict=predict_point)
 
-    latest = df.iloc[0]
+    # ---- 展示口径：有预测时，把"含预测"的一行并入指标计算（不改落盘 CSV）----
+    # 用户诉求：填了今日预测，估值分位/结论/价格通道当前位置/成本盈亏都要跟着变，
+    # 就像真实净值已经出来一样。但历史数据文件必须保持干净（不写预测行），避免脏数据累积。
+    view = df
+    predict_point = None
+    if predict_today is not None:
+        # df 此时是降序（最新在前）；_append_predict 取 iloc[-1] 当"最新"，必须先转成升序
+        df_asc = df.sort_values("净值日期").reset_index(drop=True)
+        with_pred = _append_predict(df_asc, predict_today)
+        view = _assign_signals(with_pred, fund_type).sort_values("净值日期", ascending=False).reset_index(drop=True)
+        # view 已含预测行（最新一行），直接取它的净值与分位，不能再乘一次涨幅
+        pr = view.iloc[0]
+        predict_point = {
+            "date": pd.Timestamp(datetime.date.today()),
+            "累计净值": float(pr["累计净值"]),
+            "估值分位": float(pr["估值分位"]) if pd.notna(pr["估值分位"]) else np.nan,
+        }
+    _save_png(df, fund_code, name, d, predict=predict_point)   # PNG 用真实历史 + 单独预测点，避免重叠
+
+    # 所有"当前"指标都取自 view（含预测）：估值分位/结论/回撤/价格通道
+    latest = view.iloc[0]
     signal = latest["估值结论"]
     valuation = None if pd.isna(latest["估值分位"]) else round(float(latest["估值分位"]), 4)
     drawdown = None if pd.isna(latest["年最大回撤"]) else round(float(latest["年最大回撤"]), 4)
-    price_ref = _price_reference(df)
-    backtest = backtest_valuation(df)
-    _save_interactive_html(df, fund_code, name, fund_type, signal, valuation, drawdown, predict_point, d,
+    price_ref = _price_reference(view)
+    backtest = backtest_valuation(df)   # 回测基于真实历史，预测点不参与（避免样本外污染统计）
+    _save_interactive_html(view, fund_code, name, fund_type, signal, valuation, drawdown, predict_point, d,
                            index_val=index_val, price_ref=price_ref, backtest=backtest, cost=cost)
     return df
 
@@ -1805,19 +1868,23 @@ def run_fund(
     detail = latest["信号"]              # 细节（动能/回撤/极端涨跌等），仅作参考
     valuation = None if pd.isna(latest["估值分位"]) else round(float(latest["估值分位"]), 4)
 
-    # 仅当预测仍有效（今日 NAV 未出）时，用临时叠加行算“含预测的当日结论/分位”用于展示
+    # 仅当预测仍有效（今日 NAV 未出）时，用临时叠加行算“含预测的当日结论/分位/净值”用于展示。
+    # 关键：GUI 列表的浮动盈亏用这里的 latest_nav 算，必须也是预测价，否则用户得自己手算盈亏。
+    nav_for_pnl = float(latest["单位净值"])
     if show_predict:
         temp = _assign_signals(_append_predict(nav, predict_today), fund_type)
         signal = temp.iloc[-1]["估值结论"]
         detail = temp.iloc[-1]["信号"]
         valuation = None if pd.isna(temp.iloc[-1]["估值分位"]) else round(float(temp.iloc[-1]["估值分位"]), 4)
+        nav_for_pnl = round(float(temp.iloc[-1]["单位净值"]), 4)
 
     return {
         "code": code,
         "name": name,
         "type": fund_type,
         "updated": str(pd.to_datetime(latest["净值日期"]).date()),
-        "latest_nav": float(latest["单位净值"]),
+        "latest_nav": nav_for_pnl,
+        "nav_with_predict": show_predict,
         "signal": signal,
         "detail": detail,
         "valuation": valuation,
